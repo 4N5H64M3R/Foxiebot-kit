@@ -2,16 +2,16 @@
 // info of the server you're trying to connect to
 // this has to be filled in
 exports.info = {
-    server: "sim.smogon.com",
-    port: 8000,
-    serverid: "showdown",
+    server: process.env.SERVER || "",
+    port: 8080,
+    serverid: process.env.SERVER_ID || "",
 };
 
 // information regarding the bot's login information
 // it can be left blank
 exports.bot = {
-    name: "Bot's username",
-    pass: "",
+    name: process.env.NAME || "",
+    pass: process.env.PASS || "",
 };
 
 // this is the command character used in PMs and public rooms that do not specify what command character they want
