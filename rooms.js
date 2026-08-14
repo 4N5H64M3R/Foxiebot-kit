@@ -1,5 +1,5 @@
 ﻿'use strict';
-let Rooms = {};
+let Rooms = {"amitysquare"};
 let rooms = Rooms.rooms = new Map();
 
 class Room {
