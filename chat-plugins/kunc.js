@@ -1,28 +1,55 @@
-﻿"use strict";
+"use strict";
+
+const { loadRandbats } = require("../data/randbats");
 
 exports.game = "kunc";
+
+let randbatsLoading = null;
+
+async function ensureRandbatsLoaded(force = false) {
+    if (Tools.Randbats && !force) return Tools.Randbats;
+    if (!randbatsLoading || force) {
+        randbatsLoading = loadRandbats(force)
+            .then(pools => {
+                Tools.Randbats = pools;
+                return pools;
+            })
+            .finally(() => {
+                randbatsLoading = null;
+            });
+    }
+    return randbatsLoading;
+}
+
+// Warm cache on load without blocking startup
+ensureRandbatsLoaded().catch(err => {
+    if (typeof log === "function") {
+        log("error", "Kunc randbats preload failed: " + err.message);
+    }
+});
 
 class KuncGame extends Rooms.botGame {
     constructor(room, scorecap) {
         super(room);
-        
+
         this.targetPokemon = null;
         this.targetMoveset = null;
         this.allowJoins = false;
         this.gameId = "kunc";
         this.gameName = "Kunc";
         this.roundNumber = 0;
-        this.scorecap = Math.abs(parseInt(scorecap) || 5);
+        this.scorecap = Math.abs(parseInt(scorecap, 10) || 5);
         this.init();
     }
-    
+
     init() {
         this.state = "started";
         if (this.scorecap <= 0) this.scorecap = 5;
-        this.sendRoom("A new game of Kunc is starting.  Use ``" + this.room.commandCharacter[0] + "g`` to guess the Pokémon that the moveset belongs to. First to " + this.scorecap + " points wins.");
+        const cmdChar = (this.room && this.room.commandCharacter && this.room.commandCharacter[0]) || Config.defaultCharacter[0] || ".";
+        this.sendRoom("A new game of Kunc is starting. Use ``" + cmdChar + "g`` to guess the Pokémon that the moveset belongs to. First to " + this.scorecap + " points wins.");
         this.initRound();
     }
-    
+
     onGuess(user, answer) {
         if (!answer || toId(answer) !== toId(this.targetPokemon)) return;
         if (!(user.userid in this.users)) {
@@ -33,94 +60,113 @@ class KuncGame extends Rooms.botGame {
         this.users[user.userid].points++;
         if (this.users[user.userid].points >= this.scorecap) {
             this.sendRoom(user.name + " has won the game!");
-            Leaderboard.onWin("kunc", this.room, user.userid, this.scorecap).write();
+            const winResult = Leaderboard.onWin("kunc", this.room, user.userid, this.scorecap);
+            if (winResult && typeof winResult.write === "function") winResult.write();
             this.destroy();
             return;
         }
         this.sendRoom(user.name + " got the correct answer - ``" + this.targetPokemon + "`` - and has " + this.users[user.userid].points + " points.");
         this.initRound();
     }
-    
+
     initRound() {
         this.roundNumber++;
         this.determineQuestion();
         this.sendRoom("Round " + this.roundNumber + " | ``" + this.targetMoveset + ".``");
     }
-    
+
     determineQuestion() {
-        // determine a pokemon
-        let pokemon = null;
-        let pokemonId
-        // make sure there is a valid mon.
-        while (!pokemon || !pokemon.randomBattleMoves || !pokemon.tier || ["NFE", "LC"].includes(pokemon.tier)) {
-            pokemonId = Tools.shuffle(Object.keys(Tools.Formats))[0]
-            pokemon = Tools.Formats[pokemonId];
-        }
-        this.targetPokemon = Tools.Pokedex[pokemonId].species;
-        let moves = Tools.shuffle(pokemon.randomBattleMoves);
-        let moveset = [];
-        let moveTypes = [];
-        let rand = Math.random();
-        let attackerType, boostingMove, healingMove, stabMove;
-        // determine boosting move
-        moves.forEach((m) => {
-            // boosting move
-            if (Tools.Movedex[m].boosts && (rand >= 0.65 || rand <= 0.25) && (Tools.Movedex[m].boosts["atk"] || Tools.Movedex[m].boosts["spa"])) {
-                attackerType = attackerType || (Tools.Movedex[m].boosts["atk"] ? "Physical" : "Special");
-                boostingMove = boostingMove || Tools.Movedex[m].name;
-            }
-            // healing move
-            if ((m === "wish" || m === "rest" || Tools.Movedex[m].heal) && rand >= 0.5) {
-                healingMove = healingMove || Tools.Movedex[m].name;
-            }
-            // get a STAB attack
-            if (Tools.Pokedex[pokemonId].types.includes(Tools.Movedex[m].type) && (!attackerType || (attackerType && attackerType === Tools.Movedex[m].category))) {
-                stabMove = stabMove || Tools.Movedex[m].name;
-                moveTypes[0] = moveTypes[0] || Tools.Movedex[m].type;
-                attackerType = attackerType || (Tools.Movedex[m].category !== "Status" ? Tools.Movedex[m].category : null);
-            }
+        const pools = Tools.Randbats || {};
+        const dex = Tools.Pokedex || {};
+        const formats = Tools.Formats || {};
+        const movedex = Tools.Movedex || {};
+
+        const candidates = Object.keys(pools).filter(id => {
+            const entry = dex[id];
+            const formatEntry = formats[id];
+            const tier = (formatEntry && formatEntry.tier) || (entry && entry.tier);
+            return entry && entry.species && !["NFE", "LC", "CAP"].includes(tier);
         });
-        
+
+        if (!candidates.length) {
+            this.targetPokemon = "Pikachu";
+            this.targetMoveset = "Thunderbolt, Volt Switch, Grass Knot, Knock Off";
+            return this.targetMoveset;
+        }
+
+        const pokemonId = Tools.shuffle(candidates.slice())[0];
+        const poolEntry = pools[pokemonId];
+        const dexEntry = dex[pokemonId];
+
+        this.targetPokemon = dexEntry.species || poolEntry.species;
+
+        const moves = Tools.shuffle(poolEntry.moves.slice());
+        const moveset = [];
+        const moveTypes = [];
+        const rand = Math.random();
+        let attackerType, boostingMove, healingMove, stabMove;
+
+        for (const moveId of moves) {
+            const move = movedex[moveId];
+            if (!move) continue;
+
+            if (move.boosts && (rand >= 0.65 || rand <= 0.25) && (move.boosts.atk || move.boosts.spa)) {
+                attackerType = attackerType || (move.boosts.atk ? "Physical" : "Special");
+                boostingMove = boostingMove || move.name;
+            }
+            if ((moveId === "wish" || moveId === "rest" || move.heal) && rand >= 0.5) {
+                healingMove = healingMove || move.name;
+            }
+            if (Array.isArray(dexEntry.types) && dexEntry.types.includes(move.type) && (!attackerType || attackerType === move.category)) {
+                stabMove = stabMove || move.name;
+                if (!moveTypes[0]) moveTypes[0] = move.type;
+                attackerType = attackerType || (move.category !== "Status" ? move.category : null);
+            }
+        }
+
         if (boostingMove) moveset.push(boostingMove);
         if (healingMove) moveset.push(healingMove);
         if (stabMove) moveset.push(stabMove);
 
-        // wish protect
-        if (moveset.includes("Wish") && moves.includes("protect") && rand >= 0.65) moveset.push("Protect");
-        // rest talk
-        if (moveset.includes("Rest") && moves.includes("sleeptalk") && rand >= 0.7) moveset.push("Sleep Talk");
-        let minIterations = moves.length;
-        let index = -1;
-        let hiddenPowerCheck = false;
-        // check for 4 moves, or when it's out of moves
-        while (moveset.length < 4 && moves.length !== moveset.length) {
-            index++;
-            let tMove = Tools.Movedex[moves[index % minIterations]];
-            // set exceptions for situational moves
-            if ((!moveset.includes("Rest") && tMove.name === "Sleep Talk") || tMove.name === "Dream Eater") continue;
-            // each move once only
-            if (moveset.includes(tMove.name)) continue;
-            // reject status moves
-            if (tMove.category === "Status" && index < minIterations) continue;
-            // reject boosting moves
-            if (tMove.boosts && index < minIterations * 3) continue;
-            // reject moves of that overlap typwise
-            if (moveTypes.includes(tMove.type) && index < minIterations * 2) continue;
-            // reject moves of a different attacking category
-            if (attackerType && tMove.category !== attackerType && index < minIterations) continue;
-            if (tMove.name.indexOf("Hidden Power") === 0) {
+        if (moveset.includes("Wish") && moves.includes("protect") && rand >= 0.65 && !moveset.includes("Protect")) {
+            moveset.push("Protect");
+        }
+        if (moveset.includes("Rest") && moves.includes("sleeptalk") && rand >= 0.7 && !moveset.includes("Sleep Talk")) {
+            moveset.push("Sleep Talk");
+        }
+
+        let hiddenPowerCheck = moveset.some(name => name.startsWith("Hidden Power"));
+        const maxSteps = moves.length * 4;
+
+        for (let i = 0; i < maxSteps && moveset.length < 4; i++) {
+            const moveId = moves[i % moves.length];
+            const move = movedex[moveId];
+            const moveName = (move && move.name) || moveId;
+            if (!moveName || moveset.includes(moveName)) continue;
+            if (moveName === "Dream Eater") continue;
+            if (moveName === "Sleep Talk" && !moveset.includes("Rest")) continue;
+            if (move && i < moves.length && move.category === "Status") continue;
+            if (move && move.boosts && i < moves.length * 3) continue;
+            if (move && i < moves.length * 2 && moveTypes.includes(move.type)) continue;
+            if (move && i < moves.length && attackerType && move.category !== attackerType) continue;
+            if (moveName.startsWith("Hidden Power")) {
                 if (hiddenPowerCheck) continue;
                 hiddenPowerCheck = true;
-            } 
-            moveset.push(tMove.name);
-            moveTypes.push(tMove.type);
-            attackerType = attackerType || (tMove.category !== "Status" ? tMove.category : null);
+            }
+
+            moveset.push(moveName);
+            if (move && move.type) moveTypes.push(move.type);
+            if (move && move.category && move.category !== "Status") {
+                attackerType = attackerType || move.category;
+            }
         }
-        return this.targetMoveset = Tools.shuffle(moveset).join(", ");
+
+        this.targetMoveset = Tools.shuffle(moveset).join(", ");
+        return this.targetMoveset;
     }
-    
+
     getScoreBoard() {
-        return "Points: " + Object.keys(this.users).sort().map((u) => {
+        return "Points: " + Object.keys(this.users).sort().map(u => {
             return this.users[u].name + " (" + this.users[u].points + ")";
         }).join(", ");
     }
@@ -129,8 +175,24 @@ class KuncGame extends Rooms.botGame {
 exports.commands = {
     kunc: function (target, room, user) {
         if (!room || !this.can("games")) return false;
-        if(room.game) return this.send("There is already a game going on in this room! (" + room.game.gameName + ")");
+        if (room.game) return this.send("There is already a game going on in this room! (" + room.game.gameName + ")");
+        if (!Tools.Randbats) {
+            this.send("Loading Gen 9 Random Battles sets, try again in a moment...");
+            ensureRandbatsLoaded().catch(() => {});
+            return false;
+        }
         room.game = new KuncGame(room, target);
+        return true;
+    },
+    kuncrefresh: function (target, room, user) {
+        if (!room || !this.can("games")) return false;
+        ensureRandbatsLoaded(true)
+            .then(pools => {
+                this.send("Refreshed Kunc Randbats cache (" + Object.keys(pools).length + " Pokémon).");
+            })
+            .catch(err => {
+                this.send("Failed to refresh Randbats cache: " + err.message);
+            });
     },
     kuncscore: function (target, room, user) {
         if (!room || !this.can("games") || !room.game || room.game.gameId !== "kunc") return false;
@@ -139,7 +201,7 @@ exports.commands = {
     kuncskip: function (target, room, user) {
         if (!room || !this.can("games") || !room.game || room.game.gameId !== "kunc") return false;
         this.send("The correct answer was: " + room.game.targetPokemon);
-        room.game.initRound();        
+        room.game.initRound();
     },
     kuncrepost: function (target, room, user) {
         if (!room || !this.can("games") || !room.game || room.game.gameId !== "kunc") return false;
