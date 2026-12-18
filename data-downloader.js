@@ -8,7 +8,7 @@
 const https = require("https");
 const fs = require("fs");
 
-const baseUrl = "https://raw.githubusercontent.com/Zarel/Pokemon-Showdown/master/data/"
+const baseUrl = "https://play.pokemonshowdown.com/data/"
 const files = ["pokedex", "formats-data", "items", "moves", "abilities"];
 
 function download (key) {
